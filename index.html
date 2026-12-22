@@ -411,12 +411,17 @@ function cerrarSesion(mensaje) {
 $("#btnSalir").onclick = () => cerrarSesion();
 $("#btnClave").onclick = () => vistaClave();
 
+function misSecciones() {
+  const s = (sesion && sesion.secciones) || [];
+  return s.length ? s : (sesion && sesion.grado ? [{ grado: sesion.grado, seccion: sesion.seccion }] : []);
+}
+
 function pintarCabecera() {
   const on = !!sesion;
   $("#btnSalir").classList.toggle("oculto", !on);
   $("#btnClave").classList.toggle("oculto", !on);
   $("#hdrUsuario").textContent = on
-    ? `${sesion.nombre || sesion.usuario} · ${sesion.rol === "admin" ? "Administrador" : `Tutor(a) ${cap(sesion.grado)} ${sesion.seccion}`}`
+    ? `${sesion.nombre || sesion.usuario} · ${sesion.rol === "admin" ? "Administrador" : `Tutor(a) ${misSecciones().map(x => `${cap(x.grado)} ${x.seccion}`).join(" y ")}`}`
     : "";
 }
 
@@ -485,8 +490,10 @@ async function vistaSeccion(grado, seccion) {
   ctx.lista = lista;
   const tot = lista.length, comp = lista.filter(x => x.estado === "completa").length;
   const esAdmin = sesion.rol === "admin";
+  const otras = esAdmin ? [] : misSecciones();
   app.innerHTML = `
     ${esAdmin ? `<button class="sec min" id="volverAdmin" style="margin-bottom:10px">← Volver al panel</button>` : ""}
+    ${otras.length > 1 ? `<div class="tabs">${otras.map(x => `<button data-sec="${x.grado}|${x.seccion}" class="${x.grado === grado && x.seccion === seccion ? "act" : ""}">${esc(cap(x.grado))} ${esc(x.seccion)}</button>`).join("")}</div>` : ""}
     <div class="card">
       <div class="fila" style="align-items:center">
         <div><h2 style="margin:0">${esc(cap(grado))} grado – Sección ${esc(seccion)}</h2>
@@ -516,6 +523,7 @@ async function vistaSeccion(grado, seccion) {
       </table>
     </div>`;
   if (esAdmin) $("#volverAdmin").onclick = () => vistaAdmin("avance");
+  $$("[data-sec]").forEach(b => b.onclick = () => { const [g, s] = b.dataset.sec.split("|"); vistaSeccion(g, s); });
   $("#btnZip").onclick = ev => {
     if (!esAdmin && !(sesion.nombre || "").trim()) return msgError(new Error("Primero guarde su nombre como tutor(a)."));
     descargarSeccion(grado, seccion, ev.currentTarget);
@@ -859,6 +867,16 @@ async function panelUsuarios(p) {
             <div style="display:flex;gap:6px"><input id="uClave"><button type="button" class="sec min" id="uGen">Generar</button></div></div>
           <div style="max-width:110px"><label>Activo</label><select id="uActivo"><option value="true">Sí</option><option value="false">No</option></select></div>
         </div>
+        <div id="uExtras" class="item oculto" style="margin-top:10px">
+          <label>Secciones adicionales de este tutor (si tiene tutoría en más de una sección)</label>
+          <div id="uExtrasLista" class="frases"></div>
+          <div class="fila">
+            <div><select id="uxGrado">${opG("PRIMERO")}</select></div>
+            <div><select id="uxSeccion">${opS("A")}</select></div>
+            <div style="flex:0 0 auto"><button type="button" class="sec" id="uxAgregar">Agregar sección</button></div>
+          </div>
+          <div class="muted">Las fichas ya llenadas no se tocan: solo se da acceso a otra sección.</div>
+        </div>
         <div class="fila" style="margin-top:10px"><button type="button" class="sec" id="uLimpiar">Limpiar</button><button>Guardar usuario</button></div>
       </form>
       <div id="uCred"></div>
@@ -867,7 +885,7 @@ async function panelUsuarios(p) {
       <thead><tr><th>DNI / usuario</th><th>Nombre</th><th>Rol</th><th>Sección</th><th>Activo</th><th>Último ingreso</th><th></th></tr></thead>
       <tbody>${us.map(u => `<tr>
         <td>${esc(u.usuario)}</td><td>${esc(u.nombre)}</td><td>${u.rol === "admin" ? "Administrador" : "Tutor(a)"}</td>
-        <td>${u.rol === "tutor" ? esc(`${cap(u.grado)} ${u.seccion}`) : ""}</td><td>${u.activo ? "Sí" : "No"}</td>
+        <td>${u.rol === "tutor" ? esc([`${cap(u.grado)} ${u.seccion}`, ...(u.adicionales || []).map(a => `${cap(a.grado)} ${a.seccion}`)].join(", ")) : ""}</td><td>${u.activo ? "Sí" : "No"}</td>
         <td class="muted">${u.ultimo_ingreso ? new Date(u.ultimo_ingreso).toLocaleString("es-PE") : "—"}</td>
         <td><button class="min sec" data-edit="${u.id}">Editar</button>
             ${u.usuario !== sesion.usuario ? `<button class="min peligro" data-del="${u.id}">Eliminar</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
@@ -886,6 +904,29 @@ async function panelUsuarios(p) {
     if (u.rol === "tutor") { $("#uGrado").value = u.grado; $("#uSeccion").value = u.seccion; }
     $("#uNombre").value = u.nombre; $("#uUsuario").value = u.usuario; $("#uClave").value = "";
     $("#uClaveLbl").textContent = "Nueva contraseña (vacío = no cambiar)"; $("#uActivo").value = String(u.activo);
+    const extras = $("#uExtras");
+    extras.classList.toggle("oculto", u.rol !== "tutor");
+    const pintar = lista => {
+      $("#uExtrasLista").innerHTML = lista.length
+        ? lista.map(a => `<button type="button" data-quitar="${a.grado}|${a.seccion}" title="Quitar">${esc(cap(a.grado))} ${esc(a.seccion)} ✕</button>`).join("")
+        : `<span class="muted">Ninguna</span>`;
+      $$("[data-quitar]").forEach(q => q.onclick = async () => {
+        const [g, s] = q.dataset.quitar.split("|");
+        if (!confirm(`¿Quitar ${cap(g)} ${s} a este tutor? Las fichas de esa sección no se borran.`)) return;
+        try { await api("admin_quitar_seccion", { p_token: sesion.token, p_id: u.id, p_grado: g, p_seccion: s });
+              u.adicionales = (u.adicionales || []).filter(a => !(a.grado === g && a.seccion === s)); pintar(u.adicionales); }
+        catch (e) { msgError(e, p); }
+      });
+    };
+    pintar(u.adicionales || []);
+    $("#uxAgregar").onclick = async () => {
+      const g = $("#uxGrado").value, s = $("#uxSeccion").value;
+      if (g === u.grado && s === u.seccion) return msgError(new Error("Esa ya es su sección principal."), p);
+      try { await api("admin_agregar_seccion", { p_token: sesion.token, p_id: u.id, p_grado: g, p_seccion: s });
+            u.adicionales = (u.adicionales || []).filter(a => !(a.grado === g && a.seccion === s)).concat([{ grado: g, seccion: s }]);
+            pintar(u.adicionales); }
+      catch (e) { msgError(e, p); }
+    };
     window.scrollTo({ top: 0, behavior: "smooth" });
   });
   $$("[data-del]").forEach(b => b.onclick = async () => {
@@ -977,7 +1018,7 @@ async function iniciar() {
   catch (e) { return; }
   pintarCabecera();
   if (sesion.rol === "admin") vistaAdmin("avance");
-  else vistaSeccion(sesion.grado, sesion.seccion);
+  else { const s = misSecciones()[0] || {}; vistaSeccion(sesion.grado || s.grado, sesion.seccion || s.seccion); }
 }
 if (!CONFIG.SUPABASE_URL || CONFIG.SUPABASE_URL.includes("SU-PROYECTO")) {
   app.innerHTML = `<div class="card login"><h2>Falta configurar</h2><p>Edite <b>config.js</b> con la URL y la clave pública (anon) de su proyecto de Supabase.</p></div>`;
