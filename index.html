@@ -382,6 +382,73 @@ async function descargarUna(e, tutor, anio) {
     `${String(e.n_orden).padStart(2, "0")} ${nombreArchivo(e.nombres)}.docx`);
 }
 
+// Une varias fichas ya generadas en un solo documento.
+// Cada ficha es una sección de Word: empieza en hoja nueva, su numeración (I, II, …) y su "Página 1, 2" se reinician.
+function unirWord(binarios) {
+  const docs = binarios.map(b => new PizZip(b));
+  const base = docs[0];
+  const xml0 = base.file("word/document.xml").asText();
+  const sect = xml0.slice(xml0.lastIndexOf("<w:sectPr"), xml0.lastIndexOf("</w:sectPr>") + 11);
+  // propiedades de sección que reinician la numeración de páginas
+  const sectFicha = sect
+    .replace(/<w:pgNumType[^>]*\/>/g, "")
+    .replace("<w:pgSz", '<w:type w:val="nextPage"/><w:pgSz')
+    .replace("<w:cols", '<w:pgNumType w:start="1"/><w:cols');
+  // listas numeradas: cada ficha usa copias propias que empiezan en 1
+  let numXml = base.file("word/numbering.xml").asText();
+  const abstracto = {};
+  numXml.replace(/<w:num w:numId="(\d+)"[^>]*>\s*<w:abstractNumId w:val="(\d+)"\/>/g, (m, n, a) => { abstracto[n] = a; });
+  let sigId = Math.max(0, ...Object.keys(abstracto).map(Number)) + 1;
+  const nuevos = [];
+  const cuerpo = z => {
+    const x = z.file("word/document.xml").asText();
+    return x.slice(x.indexOf("<w:body>") + 8, x.lastIndexOf("<w:sectPr"));
+  };
+  const limpiar = t => t
+    .replace(/\s+w14:(paraId|textId)="[^"]*"/g, "")
+    .replace(/<w:bookmarkStart[^>]*\/>/g, "").replace(/<w:bookmarkEnd[^>]*\/>/g, "");
+  const finSeccion = `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>${sectFicha}</w:pPr></w:p>`;
+  const partes = docs.map((z, i) => {
+    let c = limpiar(cuerpo(z));
+    if (i > 0) {
+      const mapa = {};
+      for (const n of Object.keys(abstracto)) {
+        mapa[n] = String(sigId++);
+        nuevos.push(`<w:num w:numId="${mapa[n]}"><w:abstractNumId w:val="${abstracto[n]}"/>` +
+          [0, 1, 2, 3, 4, 5, 6, 7, 8].map(l => `<w:lvlOverride w:ilvl="${l}"><w:startOverride w:val="1"/></w:lvlOverride>`).join("") + `</w:num>`);
+      }
+      c = c.replace(/<w:numId w:val="(\d+)"\/>/g, (m, n) => mapa[n] ? `<w:numId w:val="${mapa[n]}"/>` : m);
+    }
+    return i < docs.length - 1 ? c + finSeccion : c;
+  });
+  numXml = numXml.replace("</w:numbering>", nuevos.join("") + "</w:numbering>");
+  base.file("word/numbering.xml", numXml);
+  const a = xml0.indexOf("<w:body>") + 8, s = xml0.lastIndexOf("<w:sectPr");
+  base.file("word/document.xml", xml0.slice(0, a) + partes.join("") + sectFicha + "</w:body></w:document>");
+  return base.generate({ type: "blob", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                         compression: "DEFLATE" });
+}
+
+async function descargarSeccionUnWord(grado, seccion, btn) {
+  const txt = btn.textContent; btn.disabled = true;
+  try {
+    btn.textContent = "Preparando…";
+    const r = await api("fichas_seccion", { p_token: sesion.token, p_grado: grado, p_seccion: seccion });
+    if (!r.fichas.length) throw new Error("La sección no tiene estudiantes.");
+    const tutor = r.tutor || sesion.nombre || "";
+    const bins = [];
+    let i = 0;
+    for (const e of r.fichas) {
+      i++; btn.textContent = `Generando ${i}/${r.fichas.length}…`;
+      bins.push(await wordDe(e, tutor, sesion.anio));
+    }
+    btn.textContent = "Uniendo…";
+    const g = `${r.fichas[0].grado} ${r.fichas[0].seccion}`;
+    descargarBlob(unirWord(bins), `Fichas Anexo 3 ${nombreArchivo(g)} (todas).docx`);
+  } catch (err) { msgError(err); }
+  finally { btn.disabled = false; btn.textContent = txt; }
+}
+
 async function descargarSeccion(grado, seccion, btn) {
   const txt = btn.textContent; btn.disabled = true;
   try {
@@ -499,7 +566,9 @@ async function vistaSeccion(grado, seccion) {
         <div><h2 style="margin:0">${esc(cap(grado))} grado – Sección ${esc(seccion)}</h2>
           <div class="muted">${comp} de ${tot} fichas completas</div>
           <div class="muted">¿Necesita PDF? Abra el Word y use Archivo › Guardar como › PDF.</div></div>
-        <div style="flex:0 0 auto"><button id="btnZip">Descargar todas (ZIP de Word)</button></div>
+        <div style="flex:0 0 auto;display:flex;gap:8px;flex-wrap:wrap">
+          <button id="btnUno">Descargar todas en un solo Word</button>
+          <button class="sec" id="btnZip">Descargar en archivos separados (ZIP)</button></div>
       </div>
       <div class="barra" style="margin-top:10px"><div style="width:${tot ? (100 * comp / tot) : 0}%"></div></div>
       ${!esAdmin ? `
@@ -527,6 +596,10 @@ async function vistaSeccion(grado, seccion) {
   $("#btnZip").onclick = ev => {
     if (!esAdmin && !(sesion.nombre || "").trim()) return msgError(new Error("Primero guarde su nombre como tutor(a)."));
     descargarSeccion(grado, seccion, ev.currentTarget);
+  };
+  $("#btnUno").onclick = ev => {
+    if (!esAdmin && !(sesion.nombre || "").trim()) return msgError(new Error("Primero guarde su nombre como tutor(a)."));
+    descargarSeccionUnWord(grado, seccion, ev.currentTarget);
   };
   if (!esAdmin) $("#guardarNombre").onclick = async () => {
     try {
@@ -837,9 +910,11 @@ async function panelAvance(p) {
         <td>${x.en_proceso}</td><td>${x.con_conducta}</td><td>${x.promedio_conducta ?? ""}</td>
         <td class="muted">${x.ultimo_cambio ? new Date(x.ultimo_cambio).toLocaleString("es-PE") : ""}</td>
         <td><button class="min sec" data-abrir="${x.grado}|${x.seccion}">Abrir</button>
+            <button class="min sec" data-uno="${x.grado}|${x.seccion}">Word</button>
             <button class="min sec" data-zip="${x.grado}|${x.seccion}">ZIP</button></td></tr>`).join("")}</tbody></table></div>`;
   $$("[data-abrir]").forEach(b => b.onclick = () => { const [g, s] = b.dataset.abrir.split("|"); vistaSeccion(g, s); });
   $$("[data-zip]").forEach(b => b.onclick = () => { const [g, s] = b.dataset.zip.split("|"); descargarSeccion(g, s, b); });
+  $$("[data-uno]").forEach(b => b.onclick = () => { const [g, s] = b.dataset.uno.split("|"); descargarSeccionUnWord(g, s, b); });
 }
 
 function claveAleatoria() {
