@@ -437,7 +437,9 @@ function vistaLogin(mensaje) {
     ev.preventDefault();
     const b = $("#fLogin button"); b.disabled = true;
     try {
-      sesion = await api("login", { p_usuario: $("#lUsuario").value, p_clave: $("#lClave").value });
+      const r = await api("login", { p_usuario: $("#lUsuario").value, p_clave: $("#lClave").value });
+      if (r && r.error) throw new Error(MENSAJES[r.error] || r.error);
+      sesion = r;
       almacen.set("sesion_anexo3", sesion);
       iniciar();
     } catch (e) { msgError(e, $(".login")); b.disabled = false; }
